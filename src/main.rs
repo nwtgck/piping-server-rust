@@ -101,19 +101,26 @@ async fn main() -> anyhow::Result<()> {
 
         loop {
             let (stream, _) = tcp_listener.accept().await?;
-            let rustls_config = tls_cfg_rwlock_arc.clone().read().await.clone();
-            let stream = match tokio_rustls::TlsAcceptor::from(rustls_config)
-                .accept(stream)
-                .await
-            {
-                Ok(stream) => stream,
-                Err(err) => {
-                    log::error!("Failed to accept TLS connection: {err:?}");
-                    continue;
-                }
-            };
+            let tls_cfg_rwlock_arc = tls_cfg_rwlock_arc.clone();
             let piping_server_service = piping_server_service.clone();
             tokio::task::spawn(async move {
+                let rustls_config = tls_cfg_rwlock_arc.read().await.clone();
+                let stream = match tokio::time::timeout(
+                    std::time::Duration::from_secs(10),
+                    tokio_rustls::TlsAcceptor::from(rustls_config).accept(stream),
+                )
+                .await
+                {
+                    Ok(Ok(stream)) => stream,
+                    Ok(Err(err)) => {
+                        log::error!("Failed to accept TLS connection: {err:?}");
+                        return;
+                    }
+                    Err(_) => {
+                        log::error!("TLS handshake timed out");
+                        return;
+                    }
+                };
                 if let Err(err) = hyper_util::server::conn::auto::Builder::new(
                     hyper_util::rt::tokio::TokioExecutor::new(),
                 )
